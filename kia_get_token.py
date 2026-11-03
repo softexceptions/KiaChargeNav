@@ -9,14 +9,21 @@ Redirect-URL und tauscht ihn gegen einen Refresh Token.
 Danach: Refresh Token in .env als KIA_PASSWORD eintragen.
 
 Voraussetzung: pip install selenium
+
+Manueller Modus (ohne Selenium, falls der Browser abstürzt):
+  1. python kia_get_token.py --url        → gibt nur die Login-URL aus
+  2. URL im normalen Browser öffnen, einloggen
+  3. Redirect-URL (enthält "code=") aus der Adresszeile kopieren — die Seite
+     selbst darf ruhig einen Fehler zeigen
+  4. python kia_get_token.py '<Redirect-URL>'
+  Der Code ist nur kurz gültig — Schritt 3 und 4 zügig erledigen.
 """
 
 import os
+import sys
 import time
 import requests
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
-from selenium.common.exceptions import InvalidSessionIdException
+from urllib.parse import urlparse, parse_qs
 from dotenv import load_dotenv, set_key
 
 load_dotenv()
@@ -31,47 +38,69 @@ LOGIN_URL = (
     f"&redirect_uri={REDIRECT_URI}&lang=de&state=ccsp&country=de"
 )
 
-# Chromium mit sichtbarem Fenster (kein headless!)
-options = Options()
-options.binary_location = "/usr/bin/chromium"
-options.add_argument("--no-sandbox")
-options.add_argument("--disable-dev-shm-usage")
-options.add_argument("--disable-gpu")
+def code_from_url(url: str) -> str | None:
+    return parse_qs(urlparse(url).query).get("code", [None])[0]
 
-print("Browser öffnet sich — bitte einloggen...")
-print(f"Login-URL: {LOGIN_URL}\n")
 
-driver = webdriver.Chrome(options=options)
-driver.get(LOGIN_URL)
+def code_via_browser() -> str | None:
+    # Selenium erst hier importieren — der manuelle Modus braucht es nicht
+    from selenium import webdriver
+    from selenium.webdriver.chrome.options import Options
+    from selenium.common.exceptions import InvalidSessionIdException
 
-# Warte bis die Redirect-URL den Code enthält
-print("Warte auf erfolgreichen Login und Redirect...")
-code = None
-timeout = 120  # 2 Minuten Zeit zum Einloggen
+    # Chromium mit sichtbarem Fenster (kein headless!)
+    options = Options()
+    options.binary_location = "/usr/bin/chromium"
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--disable-gpu")
 
-from urllib.parse import urlparse, parse_qs
+    driver = webdriver.Chrome(options=options)
+    driver.get(LOGIN_URL)
 
-for _ in range(timeout):
-    try:
-        current_url = driver.current_url
-    except InvalidSessionIdException:
-        print("Browser wurde geschlossen.")
-        break
-    if "oauth2/redirect" in current_url and "code=" in current_url:
-        params = parse_qs(urlparse(current_url).query)
-        if "code" in params:
-            code = params["code"][0]
-            print(f"\nCode gefunden: {code[:20]}...")
+    # Warte bis die Redirect-URL den Code enthält
+    print("Warte auf erfolgreichen Login und Redirect...")
+    print("(Fenster NICHT schließen, auch wenn nach dem Login eine Fehlerseite erscheint)")
+    code = None
+    timeout = 120  # 2 Minuten Zeit zum Einloggen
+    current_url = ""
+
+    for _ in range(timeout):
+        try:
+            current_url = driver.current_url
+        except InvalidSessionIdException:
+            print("Browser wurde geschlossen.")
+            print(f"Letzte URL: {current_url}")
             break
-    time.sleep(1)
+        if "oauth2/redirect" in current_url and "code=" in current_url:
+            code = code_from_url(current_url)
+            if code:
+                print(f"\nCode gefunden: {code[:20]}...")
+                break
+        time.sleep(1)
 
-try:
-    driver.quit()
-except Exception:
-    pass
+    try:
+        driver.quit()
+    except Exception:
+        pass
+    return code
+
+
+if len(sys.argv) > 1 and sys.argv[1] == "--url":
+    print(LOGIN_URL)
+    exit(0)
+
+if len(sys.argv) > 1:
+    # Manueller Modus: Redirect-URL wurde als Argument übergeben
+    code = code_from_url(sys.argv[1])
+else:
+    print("Browser öffnet sich — bitte einloggen...")
+    print(f"Login-URL: {LOGIN_URL}\n")
+    code = code_via_browser()
 
 if not code:
-    print("Timeout — kein Code erhalten. Hast du dich eingeloggt?")
+    print("Kein Code erhalten.")
+    print("→ Manueller Modus: siehe Docstring oben (kia_get_token.py --url)")
     exit(1)
 
 # Code gegen Refresh Token tauschen
