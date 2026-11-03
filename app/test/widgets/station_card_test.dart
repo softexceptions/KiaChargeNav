@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kia_charge_nav/app_theme.dart';
 import 'package:kia_charge_nav/models/station.dart';
 import 'package:kia_charge_nav/widgets/station_card.dart';
 
@@ -36,5 +37,23 @@ void main() {
     await tester.pumpWidget(_wrap(_station()));
     expect(find.textContaining('Suche bis'), findsNothing);
     expect(find.byIcon(Icons.radar), findsNothing);
+  });
+
+  testWidgets('simulated zeigt Testmodus-Text in Orange, ohne Häkchen', (tester) async {
+    await tester.pumpWidget(_wrap(_station(), state: StationCardState.simulated));
+    final finder = find.text('Testmodus – nicht gesendet');
+    expect(finder, findsOneWidget);
+    final style = tester.widget<Text>(finder).style;
+    expect(style?.fontSize, 18);
+    expect(style?.color, AppTheme.testMode);
+    expect(find.textContaining('✓'), findsNothing);
+    final icon = tester.widget<Icon>(find.byIcon(Icons.science));
+    expect(icon.size, 18);
+    expect(icon.color, AppTheme.testMode);
+  });
+
+  testWidgets('simulated zeigt NICHT „An Kia gesendet“', (tester) async {
+    await tester.pumpWidget(_wrap(_station(), state: StationCardState.simulated));
+    expect(find.textContaining('An Kia gesendet'), findsNothing);
   });
 }

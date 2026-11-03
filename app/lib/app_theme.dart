@@ -7,6 +7,8 @@ class AppTheme {
   static const Color accent = Color(0xFF00C6FF);
   static const Color success = Color(0xFF22C55E);
   static const Color error = Color(0xFFEF4444);
+  // Test-/Simulationsmodus (Badge und Stationskarte)
+  static const Color testMode = Colors.orange;
   static const Color textPrimary = Color(0xFFF5F5F5);
   static const Color textSecondary = Color(0xFF9CA3AF);
 

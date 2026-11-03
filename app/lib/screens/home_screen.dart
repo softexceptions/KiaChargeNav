@@ -160,7 +160,9 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       if (!_dryRun) await widget.backendService.sendToKia(station);
       if (!mounted) return;
-      setState(() => _cardState = StationCardState.sent);
+      // Im Testmodus wurde nichts gesendet — das muss die Karte ehrlich anzeigen
+      setState(() => _cardState =
+          _dryRun ? StationCardState.simulated : StationCardState.sent);
       _scheduleAutoDismiss(const Duration(seconds: 3));
     } on BackendException catch (e) {
       if (!mounted) return;
@@ -307,7 +309,7 @@ class _HomeScreenState extends State<HomeScreen> {
             color: _dryRun ? const Color(0xFF2D2000) : const Color(0xFF0D2D0D),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: _dryRun ? Colors.orange : AppTheme.success,
+              color: _dryRun ? AppTheme.testMode : AppTheme.success,
               width: 1.5,
             ),
           ),
@@ -317,13 +319,13 @@ class _HomeScreenState extends State<HomeScreen> {
               Icon(
                 _dryRun ? Icons.science : Icons.send,
                 size: 14,
-                color: _dryRun ? Colors.orange : AppTheme.success,
+                color: _dryRun ? AppTheme.testMode : AppTheme.success,
               ),
               const SizedBox(width: 6),
               Text(
                 _dryRun ? 'Test' : 'Live',
                 style: TextStyle(
-                  color: _dryRun ? Colors.orange : AppTheme.success,
+                  color: _dryRun ? AppTheme.testMode : AppTheme.success,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),

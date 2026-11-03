@@ -3,7 +3,7 @@ import '../app_theme.dart';
 import '../models/station.dart';
 import '../services/search_radius_formatter.dart';
 
-enum StationCardState { sending, sent, error }
+enum StationCardState { sending, sent, simulated, error }
 
 class StationCard extends StatelessWidget {
   final Station station;
@@ -31,11 +31,12 @@ class StationCard extends StatelessWidget {
           color: AppTheme.card,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: cardState == StationCardState.sent
-                ? AppTheme.success
-                : cardState == StationCardState.error
-                    ? AppTheme.error
-                    : AppTheme.accent,
+            color: switch (cardState) {
+              StationCardState.sent => AppTheme.success,
+              StationCardState.simulated => AppTheme.testMode,
+              StationCardState.error => AppTheme.error,
+              StationCardState.sending => AppTheme.accent,
+            },
             width: 1.5,
           ),
         ),
@@ -117,6 +118,13 @@ class _StatusRow extends StatelessWidget {
             Icon(Icons.check_circle, color: AppTheme.success, size: 22),
             SizedBox(width: 8),
             Text('An Kia gesendet ✓', style: TextStyle(color: AppTheme.success, fontSize: 16, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      StationCardState.simulated => const Row(
+          children: [
+            Icon(Icons.science, color: AppTheme.testMode, size: 18),
+            SizedBox(width: 8),
+            Text('Testmodus – nicht gesendet', style: TextStyle(color: AppTheme.testMode, fontSize: 18, fontWeight: FontWeight.w600)),
           ],
         ),
       StationCardState.error => Row(
