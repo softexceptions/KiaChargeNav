@@ -46,6 +46,32 @@ void main() {
       expect(station.distanceKm, 4.2);
     });
 
+    test('sendet radius_km im Body (Default 15, explizit überschreibbar)', () async {
+      when(() => mockClient.post(any(), headers: any(named: 'headers'), body: any(named: 'body')))
+          .thenAnswer((_) async => http.Response(jsonEncode(_stationJson), 200));
+
+      await sut.findStation(lat: 53.5, lon: 9.9, heading: 90, network: 'shell');
+      await sut.findStation(lat: 53.5, lon: 9.9, heading: 90, network: 'shell', radiusKm: 40);
+
+      final bodies = verify(() => mockClient.post(any(),
+              headers: any(named: 'headers'), body: captureAny(named: 'body')))
+          .captured
+          .map((b) => jsonDecode(b as String) as Map<String, dynamic>)
+          .toList();
+      expect(bodies[0]['radius_km'], 15.0);
+      expect(bodies[1]['radius_km'], 40.0);
+    });
+
+    test('ignoriert unbekanntes Zusatzfeld search_radius_km in der Antwort', () async {
+      when(() => mockClient.post(any(), headers: any(named: 'headers'), body: any(named: 'body')))
+          .thenAnswer((_) async =>
+              http.Response(jsonEncode({..._stationJson, 'search_radius_km': 50.0}), 200));
+
+      final station = await sut.findStation(lat: 53.5, lon: 9.9, heading: 90, network: 'shell');
+
+      expect(station.name, 'Shell Recharge A1');
+    });
+
     test('wirft BackendException bei 404', () async {
       when(() => mockClient.post(any(), headers: any(named: 'headers'), body: any(named: 'body')))
           .thenAnswer((_) async => http.Response(

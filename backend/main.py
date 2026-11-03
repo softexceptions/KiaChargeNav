@@ -7,8 +7,8 @@ from typing import Annotated
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
-from services.charging_service import find_nearest
+from pydantic import BaseModel, Field
+from services.charging_service import find_nearest, parse_max_radius
 from services.kia_client import KiaClient
 from services.mileage_service import MileageService, parse_baseline
 from services.odometer_store import DEFAULT_STORE_PATH, OdometerStore
@@ -37,9 +37,15 @@ def get_mileage_service() -> MileageService:
     )
 
 
+@lru_cache
+def get_max_radius_km() -> float:
+    return parse_max_radius(os.environ.get("SEARCH_MAX_RADIUS_KM", ""))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     get_mileage_service()  # ungültiges ODOMETER_BASELINE → Fehler schon beim Start
+    get_max_radius_km()  # ungültiges SEARCH_MAX_RADIUS_KM → Fehler schon beim Start
     yield
 
 
@@ -79,26 +85,31 @@ class FindRequest(BaseModel):
     lon: float
     heading: float
     network: str
-    radius_km: float = 15.0
+    radius_km: float = Field(default=15.0, gt=0)  # Start-Radius, wird bis zum Maximum erweitert
 
 
 @app.post("/find", dependencies=[Depends(require_api_key)])
-def find_station(req: FindRequest):
+def find_station(
+    req: FindRequest,
+    max_radius_km: Annotated[float, Depends(get_max_radius_km)],
+):
     try:
-        station = find_nearest(
+        result = find_nearest(
             lat=req.lat,
             lon=req.lon,
             heading=req.heading,
             network=req.network,
             radius_km=req.radius_km,
+            max_radius_km=max_radius_km,
         )
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Ladestation-API nicht erreichbar: {e}")
-    if station is None:
+    if result is None:
         raise HTTPException(
             status_code=404,
-            detail=f"Keine {req.network}-Station in {req.radius_km} km Fahrtrichtung gefunden.",
+            detail=f"Keine {req.network}-Station im Umkreis von {max_radius_km:g} km gefunden.",
         )
+    station = result.station
     return {
         "name": station.name,
         "address": station.address,
@@ -107,6 +118,7 @@ def find_station(req: FindRequest):
         "distance_km": round(station.distance_km, 1),
         "heading_diff_deg": round(station.heading_diff_deg, 1),
         "operator": station.operator,
+        "search_radius_km": result.search_radius_km,
     }
 
 

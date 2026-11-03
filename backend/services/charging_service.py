@@ -1,13 +1,21 @@
 """
 Ladestation-Suche via GoingElectric API (primär) mit OCM als Fallback.
 
-Kernfunktion: find_nearest(lat, lon, heading, network, radius_km)
+Kernfunktion: find_nearest(lat, lon, heading, network, radius_km, max_radius_km)
 → findet die nächste Ladestation, die in Fahrtrichtung liegt.
 
-Heading-Logik:
-  Stationen innerhalb von ±60° der Fahrtrichtung werden bevorzugt.
-  Unter diesen wird die nächstgelegene zurückgegeben.
-  Gibt es keine im Korridor, fällt der Code auf die schlicht nächste zurück.
+Radius-Stufen:
+  radius_km ist nur der Start-Radius. Die Stufen verdoppeln sich bis zum
+  Maximal-Radius (z. B. 10 → 20 → 40 → 50). Jede Datenquelle wird nur EINMAL
+  mit dem Maximal-Radius abgefragt, die Stufen werden lokal auf dem Pool ausgewertet.
+
+Heading-Logik (je Stufe):
+  Entschieden wird in der ersten Stufe, in der überhaupt eine Station liegt.
+  Innerhalb dieser Stufe haben Stationen im ±60°-Korridor der Fahrtrichtung
+  Vorrang, sonst gewinnt die schlicht nächste. Der Start-Radius (von der App nach
+  Geschwindigkeit gesetzt) steuert damit die Abwägung: In der Stadt (Start 10 km)
+  schlägt eine Station 2 km seitlich eine 30 km voraus, auf der Autobahn
+  (Start 40 km) schlägt eine Station 25 km voraus eine 8 km hinter dem Auto.
 """
 
 import math
@@ -19,6 +27,7 @@ GE_API_URL  = "https://api.goingelectric.de/chargepoints/"
 OCM_API_URL = "https://api.openchargemap.io/v3/poi/"
 
 HEADING_CORRIDOR_DEG = 60
+DEFAULT_MAX_RADIUS_KM = 50.0
 
 # Keyword → exakter GoingElectric-Netzwerkname
 GE_NETWORK_MAP: dict[str, str] = {
@@ -49,6 +58,58 @@ class ChargingStation:
     operator: str
 
 
+@dataclass(frozen=True)
+class SearchResult:
+    station: ChargingStation
+    search_radius_km: float  # Radius-Stufe, in der die Station gefunden wurde
+
+
+def parse_max_radius(raw: str) -> float:
+    """Liest SEARCH_MAX_RADIUS_KM. Leer → Default 50 km, ungültig → ValueError."""
+    if not raw.strip():
+        return DEFAULT_MAX_RADIUS_KM
+    error = ValueError(
+        f"SEARCH_MAX_RADIUS_KM ungültig: '{raw}' — erwartet eine positive Zahl in km, z. B. 50"
+    )
+    try:
+        value = float(raw)
+    except ValueError:
+        raise error from None
+    if not math.isfinite(value) or value <= 0:
+        raise error
+    return value
+
+
+def radius_steps(start_km: float, max_km: float) -> list[float]:
+    """Verdoppelt den Start-Radius bis zum Maximum; das Maximum ist immer die letzte Stufe."""
+    steps: list[float] = []
+    radius = start_km
+    while radius < max_km:
+        steps.append(radius)
+        radius *= 2
+    steps.append(max_km)
+    return steps
+
+
+def _best_in_pool(pool: list[ChargingStation]) -> ChargingStation:
+    in_corridor = [s for s in pool if s.heading_diff_deg <= HEADING_CORRIDOR_DEG]
+    candidates = in_corridor if in_corridor else pool
+    return min(candidates, key=lambda s: s.distance_km)
+
+
+def select_in_steps(pool: list[ChargingStation], steps: list[float]) -> SearchResult | None:
+    """
+    Wählt die Station in der ersten Stufe, in der überhaupt etwas liegt.
+    Innerhalb dieser Stufe gewinnt die nächste im Korridor, sonst die schlicht nächste.
+    Leerer Pool oder alles jenseits der letzten Stufe → None.
+    """
+    for radius in steps:
+        reachable = [s for s in pool if s.distance_km <= radius]
+        if reachable:
+            return SearchResult(_best_in_pool(reachable), radius)
+    return None
+
+
 def _bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
     dlon = lon2 - lon1
@@ -70,18 +131,12 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return R * 2 * math.asin(math.sqrt(a))
 
 
-def _best_in_pool(pool: list[ChargingStation]) -> ChargingStation:
-    in_corridor = [s for s in pool if s.heading_diff_deg <= HEADING_CORRIDOR_DEG]
-    candidates = in_corridor if in_corridor else pool
-    return min(candidates, key=lambda s: s.distance_km)
-
-
-def _find_via_goingelectric(
+def _pool_via_goingelectric(
     lat: float, lon: float, heading: float, network: str, radius_km: float
-) -> ChargingStation | None:
+) -> list[ChargingStation]:
     ge_key = os.environ.get("GOINGELECTRIC_API_KEY", "")
     if not ge_key:
-        return None
+        return []
 
     # Keyword auf exakten GE-Namen mappen
     ge_network = GE_NETWORK_MAP.get(network.lower(), network)
@@ -90,13 +145,13 @@ def _find_via_goingelectric(
         resp = requests.get(GE_API_URL, params={
             "key": ge_key,
             "lat": lat, "lng": lon,
-            "radius": int(radius_km),
+            "radius": math.ceil(radius_km),  # GE erwartet ganzzahlige km
             "networks": ge_network,
             "orderby": "distance",
         }, timeout=10)
         resp.raise_for_status()
     except Exception:
-        return None
+        return []
     locations = resp.json().get("chargelocations", [])
 
     pool: list[ChargingStation] = []
@@ -119,12 +174,12 @@ def _find_via_goingelectric(
             operator=ge_network,
         ))
 
-    return _best_in_pool(pool) if pool else None
+    return pool
 
 
-def _find_via_ocm(
+def _pool_via_ocm(
     lat: float, lon: float, heading: float, network: str, radius_km: float
-) -> ChargingStation | None:
+) -> list[ChargingStation]:
     ocm_key = os.environ.get("OPENCHARGEMAP_API_KEY", "")
     params = {
         "output": "json",
@@ -142,7 +197,7 @@ def _find_via_ocm(
         resp = requests.get(OCM_API_URL, params=params, timeout=10)
         resp.raise_for_status()
     except Exception:
-        return None
+        return []
 
     pool: list[ChargingStation] = []
     for poi in resp.json():
@@ -164,7 +219,7 @@ def _find_via_ocm(
             operator=operator_title,
         ))
 
-    return _best_in_pool(pool) if pool else None
+    return pool
 
 
 def find_nearest(
@@ -173,12 +228,14 @@ def find_nearest(
     heading: float,
     network: str,
     radius_km: float = 15.0,
-) -> ChargingStation | None:
+    max_radius_km: float = DEFAULT_MAX_RADIUS_KM,
+) -> SearchResult | None:
     """
-    Findet die nächste Ladestation in Fahrtrichtung.
+    Findet die nächste Ladestation in Fahrtrichtung, beginnend bei radius_km
+    und stufenweise erweitert bis max_radius_km.
     Nutzt GoingElectric (primär, bessere DE-Abdeckung) mit OCM als Fallback.
     """
-    result = _find_via_goingelectric(lat, lon, heading, network, radius_km)
-    if result is None:
-        result = _find_via_ocm(lat, lon, heading, network, radius_km)
-    return result
+    pool = _pool_via_goingelectric(lat, lon, heading, network, max_radius_km)
+    if not pool:
+        pool = _pool_via_ocm(lat, lon, heading, network, max_radius_km)
+    return select_in_steps(pool, radius_steps(radius_km, max_radius_km))

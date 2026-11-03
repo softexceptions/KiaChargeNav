@@ -6,6 +6,7 @@ import '../models/mileage.dart';
 import '../models/station.dart';
 import '../services/backend_service.dart';
 import '../services/location_service.dart';
+import '../services/search_radius.dart';
 import '../services/mileage_formatter.dart';
 import '../services/speech_service.dart';
 import '../widgets/mic_button.dart';
@@ -139,6 +140,7 @@ class _HomeScreenState extends State<HomeScreen> {
         lon: pos.lon,
         heading: pos.heading,
         network: networkKey,
+        radiusKm: searchRadiusForSpeed(pos.speedKmh),
       );
     } on BackendException catch (e) {
       _showError(e.message);
