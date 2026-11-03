@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../app_theme.dart';
 import '../models/station.dart';
 import '../services/backend_service.dart';
@@ -37,6 +38,26 @@ class _HomeScreenState extends State<HomeScreen> {
   StationCardState _cardState = StationCardState.sending;
   String? _errorMessage;
   Timer? _dismissTimer;
+  bool _dryRun = true;
+
+  static const _keyDryRun = 'dry_run';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDryRun();
+  }
+
+  Future<void> _loadDryRun() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _dryRun = prefs.getBool(_keyDryRun) ?? true);
+  }
+
+  Future<void> _toggleDryRun() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() => _dryRun = !_dryRun);
+    await prefs.setBool(_keyDryRun, _dryRun);
+  }
 
   @override
   void dispose() {
@@ -114,7 +135,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      await widget.backendService.sendToKia(station);
+      if (!_dryRun) await widget.backendService.sendToKia(station);
       if (!mounted) return;
       setState(() => _cardState = StationCardState.sent);
       _scheduleAutoDismiss(const Duration(seconds: 3));
@@ -172,6 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _buildMain(),
             if (_state == _State.confirming && _station != null) _buildConfirmOverlay(),
             if (_state == _State.sendError) _buildErrorToast(),
+            _buildDryRunBadge(),
           ],
         ),
       ),
@@ -242,6 +264,46 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildDryRunBadge() {
+    return Positioned(
+      top: 12,
+      right: 16,
+      child: GestureDetector(
+        onTap: _toggleDryRun,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: _dryRun ? const Color(0xFF2D2000) : const Color(0xFF0D2D0D),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: _dryRun ? Colors.orange : AppTheme.success,
+              width: 1.5,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _dryRun ? Icons.science : Icons.send,
+                size: 14,
+                color: _dryRun ? Colors.orange : AppTheme.success,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                _dryRun ? 'Test' : 'Live',
+                style: TextStyle(
+                  color: _dryRun ? Colors.orange : AppTheme.success,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
