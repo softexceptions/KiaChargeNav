@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../app_theme.dart';
 import '../models/station.dart';
+import '../services/search_radius_formatter.dart';
 
 enum StationCardState { sending, sent, error }
 
@@ -73,6 +74,19 @@ class StationCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (station.searchRadiusKm != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Icon(Icons.radar, color: AppTheme.textSecondary, size: 18),
+                  const SizedBox(width: 6),
+                  Text(
+                    formatSearchRadius(station.searchRadiusKm!),
+                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 18),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 16),
             _StatusRow(cardState: cardState, errorMessage: errorMessage),
           ],
