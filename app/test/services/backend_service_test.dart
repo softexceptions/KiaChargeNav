@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:mocktail/mocktail.dart';
 import 'package:kia_charge_nav/services/backend_service.dart';
 import 'package:kia_charge_nav/models/station.dart';
+import 'package:kia_charge_nav/models/mileage.dart';
 
 class _MockClient extends Mock implements http.Client {}
 
@@ -97,6 +98,54 @@ void main() {
       expect(
         () => sut.sendToKia(station),
         throwsA(isA<BackendException>()),
+      );
+    });
+  });
+  group('getMileage', () {
+    const mileageJson = {
+      'km': 15034.5,
+      'since': '2025-12-26',
+      'odometer_km': 41575.5,
+      'measured_at': '2026-11-03T21:35:38+01:00',
+    };
+
+    test('gibt Mileage zurück bei 200 und sendet API-Key', () async {
+      when(() => mockClient.get(any(), headers: any(named: 'headers')))
+          .thenAnswer((_) async => http.Response(jsonEncode(mileageJson), 200));
+
+      final Mileage m = await sut.getMileage();
+
+      expect(m.km, 15034.5);
+      expect(m.odometerKm, 41575.5);
+      final captured = verify(
+        () => mockClient.get(captureAny(), headers: captureAny(named: 'headers')),
+      ).captured;
+      expect((captured[0] as Uri).toString(), 'http://localhost:8000/stats/mileage');
+      expect((captured[1] as Map<String, String>)['X-Api-Key'], 'test-key');
+    });
+
+    test('wirft BackendException bei 502 mit detail', () async {
+      when(() => mockClient.get(any(), headers: any(named: 'headers')))
+          .thenAnswer((_) async => http.Response(
+                jsonEncode({'detail': 'Fahrzeug nicht erreichbar'}),
+                502,
+              ));
+
+      expect(
+        () => sut.getMileage(),
+        throwsA(isA<BackendException>()
+            .having((e) => e.statusCode, 'statusCode', 502)
+            .having((e) => e.message, 'message', 'Fahrzeug nicht erreichbar')),
+      );
+    });
+
+    test('wirft BackendException bei 401', () async {
+      when(() => mockClient.get(any(), headers: any(named: 'headers')))
+          .thenAnswer((_) async => http.Response('', 401));
+
+      expect(
+        () => sut.getMileage(),
+        throwsA(isA<BackendException>().having((e) => e.statusCode, 'statusCode', 401)),
       );
     });
   });

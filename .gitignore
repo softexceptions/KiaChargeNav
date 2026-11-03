@@ -2,6 +2,7 @@ core
 .env
 backend/.env
 backend/.venv/
+backend/data/
 *.pyc
 __pycache__/
 app/.dart_tool/

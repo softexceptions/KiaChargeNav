@@ -23,6 +23,9 @@ else
     git clone "$REPO_URL" "$INSTALL_DIR"
 fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR"
+# Datenverzeichnis für Kilometerstand-Snapshots (muss für den Service-User beschreibbar sein)
+mkdir -p "$INSTALL_DIR/backend/data"
+chown "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/backend/data"
 
 echo "=== 4/6  Python venv aufbauen ==="
 python3 -m venv "$INSTALL_DIR/backend/.venv"
@@ -42,6 +45,7 @@ if [ ! -f "$INSTALL_DIR/backend/.env" ]; then
     echo "    API_KEY=..."
     echo "    OPENCHARGEMAP_API_KEY=..."
     echo "    GOINGELECTRIC_API_KEY=..."
+    echo "    ODOMETER_BASELINE=YYYY-MM-DD:KM  (optional)"
     echo ""
     echo "  Dann: systemctl start kiachargenav"
 fi

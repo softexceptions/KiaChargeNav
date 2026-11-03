@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../models/mileage.dart';
 import '../models/station.dart';
 
 class BackendException implements Exception {
@@ -78,5 +79,26 @@ class BackendService {
           : 'Fahrzeug nicht erreichbar';
       throw BackendException(resp.statusCode, detail as String);
     }
+  }
+
+  /// Gefahrene Kilometer seit Stichtag (lesend, unabhängig vom Dry-Run).
+  Future<Mileage> getMileage() async {
+    final resp = await _client
+        .get(Uri.parse('$_baseUrl/stats/mileage'), headers: _headers)
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode == 200) {
+      return Mileage.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    }
+    throw BackendException(resp.statusCode, _detailOrDefault(resp.body, resp.statusCode));
+  }
+
+  // Liest 'detail' aus der Fehlerantwort, sonst generische Meldung (Body kann leer sein)
+  String _detailOrDefault(String body, int statusCode) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map && decoded['detail'] is String) return decoded['detail'] as String;
+    } catch (_) {}
+    return 'Backend-Fehler $statusCode';
   }
 }

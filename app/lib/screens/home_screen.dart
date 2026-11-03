@@ -2,9 +2,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../app_theme.dart';
+import '../models/mileage.dart';
 import '../models/station.dart';
 import '../services/backend_service.dart';
 import '../services/location_service.dart';
+import '../services/mileage_formatter.dart';
 import '../services/speech_service.dart';
 import '../widgets/mic_button.dart';
 import '../widgets/network_chip.dart';
@@ -39,6 +41,8 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _errorMessage;
   Timer? _dismissTimer;
   bool _dryRun = true;
+  String _mileageText = mileagePlaceholder;
+  AppLifecycleListener? _lifecycleListener;
 
   static const _keyDryRun = 'dry_run';
 
@@ -46,6 +50,22 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadDryRun();
+    _loadMileage();
+    // Beim Zurückkehren in den Vordergrund neu laden (Backend cached)
+    _lifecycleListener = AppLifecycleListener(onResume: _loadMileage);
+  }
+
+  // Unkritische Info: jeder Fehler führt nur zum Platzhalter, nie zu Toast oder Absturz
+  Future<void> _loadMileage() async {
+    String text;
+    try {
+      final Mileage mileage = await widget.backendService.getMileage();
+      text = formatMileage(mileage);
+    } catch (_) {
+      text = mileagePlaceholder;
+    }
+    if (!mounted) return;
+    setState(() => _mileageText = text);
   }
 
   Future<void> _loadDryRun() async {
@@ -61,6 +81,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _lifecycleListener?.dispose();
     _dismissTimer?.cancel();
     widget.speechService.cancel();
     super.dispose();
@@ -229,6 +250,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
           const Spacer(),
+          Text(
+            _mileageText,
+            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 18),
+          ),
+          const SizedBox(height: 24),
           _buildChipGrid(inactive),
           const SizedBox(height: 32),
         ],
