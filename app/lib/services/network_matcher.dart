@@ -18,8 +18,8 @@ class NetworkMatcher {
     ('tesla', 'tesla'),
     ('aldi', 'aldi'),
     ('lidl', 'lidl'),
-    ('rewe', 'rewe'),
     ('maingau', 'maingau'),
+    ('rewe', 'rewe'),
     // Deutsche Spracherkennung schreibt den Namen vermutlich „Elektra“.
     ('electra', 'electra'),
     ('elektra', 'electra'),
@@ -28,11 +28,19 @@ class NetworkMatcher {
 
   /// Extrahiert den Netzwerk-Schlüssel aus einem gesprochenen Text.
   /// Gibt null zurück wenn kein bekanntes Netzwerk erkannt wurde.
+  ///
+  /// Ein Stichwort zählt nur am Wortanfang: „rewe“ enthält zwar „ewe“,
+  /// soll aber nicht als EWE erkannt werden.
   static String? match(String spokenText) {
     final lower = spokenText.trim().toLowerCase();
     for (final (keyword, key) in _rules) {
-      if (lower.contains(keyword)) return key;
+      if (_startsWord(lower, keyword)) return key;
     }
     return null;
+  }
+
+  static bool _startsWord(String text, String keyword) {
+    final pattern = RegExp('(^|[^a-zäöüß])${RegExp.escape(keyword)}');
+    return pattern.hasMatch(text);
   }
 }

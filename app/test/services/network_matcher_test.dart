@@ -46,6 +46,13 @@ void main() {
       expect(NetworkMatcher.match('ewe go'), 'ewe');
     });
 
+    test('Stichwort zählt nur am Wortanfang', () {
+      // „rewe“ enthält „ewe“ — darf aber nicht als EWE erkannt werden.
+      expect(NetworkMatcher.match('rewe'), 'rewe');
+      expect(NetworkMatcher.match('zur EWE-Ladesäule'), 'ewe');
+      expect(NetworkMatcher.match('ladesäule von ionity'), 'ionity');
+    });
+
     test('gibt null zurück wenn kein Netzwerk erkannt', () {
       expect(NetworkMatcher.match('guten morgen'), isNull);
       expect(NetworkMatcher.match(''), isNull);
