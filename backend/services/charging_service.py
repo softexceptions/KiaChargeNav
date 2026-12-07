@@ -1,13 +1,21 @@
 """
-Ladestation-Suche via GoingElectric API (primär) mit OCM als Fallback.
+Ladestation-Suche: GoingElectric und OpenChargeMap (OCM) werden parallel gefragt
+und ihre Ergebnisse zusammengeführt.
 
 Kernfunktion: find_nearest(lat, lon, heading, network, radius_km, max_radius_km)
 → findet die nächste Ladestation, die in Fahrtrichtung liegt.
 
+Datenquellen (StationSource):
+  Jede Quelle wird genau EINMAL mit dem Maximal-Radius abgefragt, alle parallel.
+  Die Pools werden zu einem zusammengeführt; Stationen, die näher als
+  DUPLICATE_DISTANCE_M beieinander liegen, gelten als Dublette — es bleibt der
+  Eintrag der in der Liste früheren Quelle (GoingElectric vor OCM). So ergänzt OCM
+  die Länder, in denen GoingElectric schwach ist (z. B. Frankreich), ohne doppelte
+  Treffer zu erzeugen. Eine ausgefallene Quelle liefert einfach keinen Beitrag.
+
 Radius-Stufen:
   radius_km ist nur der Start-Radius. Die Stufen verdoppeln sich bis zum
-  Maximal-Radius (z. B. 10 → 20 → 40 → 50). Jede Datenquelle wird nur EINMAL
-  mit dem Maximal-Radius abgefragt, die Stufen werden lokal auf dem Pool ausgewertet.
+  Maximal-Radius (z. B. 10 → 20 → 40 → 50) und werden lokal auf dem Pool ausgewertet.
 
 Heading-Logik (je Stufe):
   Entschieden wird in der ersten Stufe, in der überhaupt eine Station liegt.
@@ -20,14 +28,18 @@ Heading-Logik (je Stufe):
 
 import math
 import os
-import requests
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Protocol, Sequence
+
+import requests
 
 GE_API_URL  = "https://api.goingelectric.de/chargepoints/"
 OCM_API_URL = "https://api.openchargemap.io/v3/poi/"
 
 HEADING_CORRIDOR_DEG = 60
 DEFAULT_MAX_RADIUS_KM = 50.0
+DUPLICATE_DISTANCE_M = 150
 
 # Keyword → exakter GoingElectric-Netzwerkname
 GE_NETWORK_MAP: dict[str, str] = {
@@ -44,6 +56,14 @@ GE_NETWORK_MAP: dict[str, str] = {
     "rewe":     "REWE",
     "maingau":  "Maingau Energie",
     "mer":      "Mer",
+    "electra":  "Electra",
+}
+
+# Keyword → OCM-Betreiber-ID. Mit ID filtert OCM serverseitig (und maxresults gilt
+# nur für diesen Betreiber); ohne ID wird lokal per Teilstring auf den Titel gefiltert.
+# Electra = 3489 (go-electra.com) — NICHT „Electra (EG)“ 3883 / „L'electra (ES)“ 3770.
+OCM_OPERATOR_IDS: dict[str, int] = {
+    "electra": 3489,
 }
 
 
@@ -131,95 +151,157 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return R * 2 * math.asin(math.sqrt(a))
 
 
-def _pool_via_goingelectric(
-    lat: float, lon: float, heading: float, network: str, radius_km: float
+def _station_at(
+    lat: float, lon: float, heading: float,
+    slat: float, slon: float, name: str, address: str, operator: str,
+) -> ChargingStation:
+    return ChargingStation(
+        name=name,
+        address=address,
+        lat=slat, lon=slon,
+        distance_km=_haversine_km(lat, lon, slat, slon),
+        heading_diff_deg=_angular_diff(heading, _bearing(lat, lon, slat, slon)),
+        operator=operator,
+    )
+
+
+class StationSource(Protocol):
+    """Eine Datenquelle für Ladestationen. Fehler fängt jede Quelle selbst ab → []."""
+
+    def fetch(
+        self, lat: float, lon: float, heading: float, network: str, radius_km: float
+    ) -> list[ChargingStation]: ...
+
+
+class GoingElectricSource:
+    """GoingElectric: beste Abdeckung in DE/AT/CH, braucht GOINGELECTRIC_API_KEY."""
+
+    def fetch(
+        self, lat: float, lon: float, heading: float, network: str, radius_km: float
+    ) -> list[ChargingStation]:
+        ge_key = os.environ.get("GOINGELECTRIC_API_KEY", "")
+        if not ge_key:
+            return []
+
+        # Keyword auf exakten GE-Namen mappen
+        ge_network = GE_NETWORK_MAP.get(network.lower(), network)
+
+        try:
+            resp = requests.get(GE_API_URL, params={
+                "key": ge_key,
+                "lat": lat, "lng": lon,
+                "radius": math.ceil(radius_km),  # GE erwartet ganzzahlige km
+                "networks": ge_network,
+                "orderby": "distance",
+            }, timeout=10)
+            resp.raise_for_status()
+        except Exception:
+            return []
+
+        pool: list[ChargingStation] = []
+        for loc in resp.json().get("chargelocations", []):
+            coords = loc.get("coordinates", {})
+            slat, slon = coords.get("lat"), coords.get("lng")
+            if slat is None or slon is None:
+                continue
+            addr = loc.get("address", {})
+            pool.append(_station_at(
+                lat, lon, heading, slat, slon,
+                name=loc.get("name", "Unbekannte Station"),
+                address=f"{addr.get('street', '')}, {addr.get('city', '')}".strip(", "),
+                operator=ge_network,
+            ))
+        return pool
+
+
+class OpenChargeMapSource:
+    """OpenChargeMap: weltweit, ohne Länderfilter. Bekannte Betreiber per ID, sonst Teilstring."""
+
+    def fetch(
+        self, lat: float, lon: float, heading: float, network: str, radius_km: float
+    ) -> list[ChargingStation]:
+        operator_id = OCM_OPERATOR_IDS.get(network.lower())
+        params: dict[str, object] = {
+            "output": "json",
+            "latitude": lat, "longitude": lon,
+            "distance": radius_km, "distanceunit": "KM",
+            "maxresults": 100,
+            "compact": "false",
+            "verbose": "false",
+        }
+        if operator_id is not None:
+            params["operatorid"] = operator_id
+        ocm_key = os.environ.get("OPENCHARGEMAP_API_KEY", "")
+        if ocm_key:
+            params["key"] = ocm_key
+
+        try:
+            resp = requests.get(OCM_API_URL, params=params, timeout=10)
+            resp.raise_for_status()
+        except Exception:
+            return []
+
+        pool: list[ChargingStation] = []
+        for poi in resp.json():
+            operator_title = (poi.get("OperatorInfo") or {}).get("Title", "")
+            if operator_id is None and network.lower() not in operator_title.lower():
+                continue
+            addr = poi.get("AddressInfo", {})
+            slat, slon = addr.get("Latitude"), addr.get("Longitude")
+            if slat is None or slon is None:
+                continue
+            pool.append(_station_at(
+                lat, lon, heading, slat, slon,
+                name=addr.get("Title", "Unbekannte Station"),
+                address=f"{addr.get('AddressLine1', '')}, {addr.get('Town', '')}".strip(", "),
+                operator=operator_title,
+            ))
+        return pool
+
+
+def _default_sources() -> list[StationSource]:
+    # Reihenfolge = Vorrang bei Dubletten
+    return [GoingElectricSource(), OpenChargeMapSource()]
+
+
+def _is_duplicate(a: ChargingStation, b: ChargingStation) -> bool:
+    return _haversine_km(a.lat, a.lon, b.lat, b.lon) * 1000 < DUPLICATE_DISTANCE_M
+
+
+def _deduplicate(pools: list[list[ChargingStation]]) -> list[ChargingStation]:
+    """Führt die Pools zusammen; bei Dubletten gewinnt der Eintrag des früheren Pools."""
+    merged: list[ChargingStation] = []
+    for pool in pools:
+        merged.extend(s for s in pool if not any(_is_duplicate(s, kept) for kept in merged))
+    return merged
+
+
+def _safe_fetch(
+    source: StationSource,
+    lat: float, lon: float, heading: float, network: str, radius_km: float,
 ) -> list[ChargingStation]:
-    ge_key = os.environ.get("GOINGELECTRIC_API_KEY", "")
-    if not ge_key:
-        return []
-
-    # Keyword auf exakten GE-Namen mappen
-    ge_network = GE_NETWORK_MAP.get(network.lower(), network)
-
+    # Letzte Sicherung: auch ein unerwarteter Fehler (z. B. kaputtes JSON) einer
+    # Quelle darf die anderen nicht blockieren.
     try:
-        resp = requests.get(GE_API_URL, params={
-            "key": ge_key,
-            "lat": lat, "lng": lon,
-            "radius": math.ceil(radius_km),  # GE erwartet ganzzahlige km
-            "networks": ge_network,
-            "orderby": "distance",
-        }, timeout=10)
-        resp.raise_for_status()
+        return source.fetch(lat, lon, heading, network, radius_km)
     except Exception:
         return []
-    locations = resp.json().get("chargelocations", [])
-
-    pool: list[ChargingStation] = []
-    for loc in locations:
-        coords = loc.get("coordinates", {})
-        slat = coords.get("lat")
-        slon = coords.get("lng")
-        if slat is None or slon is None:
-            continue
-        addr = loc.get("address", {})
-        address_str = f"{addr.get('street', '')}, {addr.get('city', '')}".strip(", ")
-        dist = _haversine_km(lat, lon, slat, slon)
-        bearing = _bearing(lat, lon, slat, slon)
-        pool.append(ChargingStation(
-            name=loc.get("name", "Unbekannte Station"),
-            address=address_str,
-            lat=slat, lon=slon,
-            distance_km=dist,
-            heading_diff_deg=_angular_diff(heading, bearing),
-            operator=ge_network,
-        ))
-
-    return pool
 
 
-def _pool_via_ocm(
-    lat: float, lon: float, heading: float, network: str, radius_km: float
+def merged_pool(
+    lat: float, lon: float, heading: float, network: str, radius_km: float,
+    sources: Sequence[StationSource],
 ) -> list[ChargingStation]:
-    ocm_key = os.environ.get("OPENCHARGEMAP_API_KEY", "")
-    params = {
-        "output": "json",
-        "latitude": lat, "longitude": lon,
-        "distance": radius_km, "distanceunit": "KM",
-        "maxresults": 100,
-        "countrycode": "DE",
-        "compact": "false",
-        "verbose": "false",
-    }
-    if ocm_key:
-        params["key"] = ocm_key
-
-    try:
-        resp = requests.get(OCM_API_URL, params=params, timeout=10)
-        resp.raise_for_status()
-    except Exception:
+    """Fragt alle Quellen parallel (je genau einmal) und liefert den deduplizierten Pool."""
+    if not sources:
         return []
-
-    pool: list[ChargingStation] = []
-    for poi in resp.json():
-        operator_title = (poi.get("OperatorInfo") or {}).get("Title", "")
-        if network.lower() not in operator_title.lower():
-            continue
-        addr = poi.get("AddressInfo", {})
-        slat, slon = addr.get("Latitude"), addr.get("Longitude")
-        if slat is None or slon is None:
-            continue
-        dist = _haversine_km(lat, lon, slat, slon)
-        bearing = _bearing(lat, lon, slat, slon)
-        pool.append(ChargingStation(
-            name=addr.get("Title", "Unbekannte Station"),
-            address=f"{addr.get('AddressLine1', '')}, {addr.get('Town', '')}".strip(", "),
-            lat=slat, lon=slon,
-            distance_km=dist,
-            heading_diff_deg=_angular_diff(heading, bearing),
-            operator=operator_title,
-        ))
-
-    return pool
+    with ThreadPoolExecutor(max_workers=len(sources)) as executor:
+        futures = [
+            executor.submit(_safe_fetch, source, lat, lon, heading, network, radius_km)
+            for source in sources
+        ]
+        pools = [future.result() for future in futures]  # Reihenfolge der Quellen bleibt erhalten
+    return _deduplicate(pools)
 
 
 def find_nearest(
@@ -229,13 +311,15 @@ def find_nearest(
     network: str,
     radius_km: float = 15.0,
     max_radius_km: float = DEFAULT_MAX_RADIUS_KM,
+    sources: Sequence[StationSource] | None = None,
 ) -> SearchResult | None:
     """
     Findet die nächste Ladestation in Fahrtrichtung, beginnend bei radius_km
     und stufenweise erweitert bis max_radius_km.
-    Nutzt GoingElectric (primär, bessere DE-Abdeckung) mit OCM als Fallback.
+    Fragt alle Quellen (Standard: GoingElectric und OpenChargeMap) parallel mit dem
+    Maximal-Radius ab und wertet den zusammengeführten, deduplizierten Pool aus.
     """
-    pool = _pool_via_goingelectric(lat, lon, heading, network, max_radius_km)
-    if not pool:
-        pool = _pool_via_ocm(lat, lon, heading, network, max_radius_km)
+    if sources is None:
+        sources = _default_sources()
+    pool = merged_pool(lat, lon, heading, network, max_radius_km, sources)
     return select_in_steps(pool, radius_steps(radius_km, max_radius_km))

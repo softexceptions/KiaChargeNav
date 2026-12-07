@@ -140,15 +140,19 @@ class FakeResponse:
 class FakeGet:
     """Ersetzt requests.get: liefert je URL eine feste Antwort und protokolliert Aufrufe."""
 
-    def __init__(self, ge_payload=None, ocm_payload=None):
+    def __init__(self, ge_payload=None, ocm_payload=None, failing_urls=()):
         self.responses = {
             charging_service.GE_API_URL: ge_payload if ge_payload is not None else {"chargelocations": []},
             charging_service.OCM_API_URL: ocm_payload if ocm_payload is not None else [],
         }
+        self.failing_urls = set(failing_urls)
+        # list.append ist unter CPython atomar — reicht für die parallelen Quellen-Threads.
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, url, params=None, timeout=None):
         self.calls.append((url, params))
+        if url in self.failing_urls:
+            raise charging_service.requests.ConnectionError(f"{url} nicht erreichbar")
         return FakeResponse(self.responses[url])
 
     def calls_to(self, url):
@@ -166,12 +170,14 @@ def ge_location(name: str, km_north: float, km_east: float = 0.0) -> dict:
     }
 
 
-def ocm_poi(name: str, km_north: float, operator: str = "Shell Recharge") -> dict:
+def ocm_poi(name: str, km_north: float, operator: str = "Shell Recharge",
+            km_east: float = 0.0) -> dict:
     return {
         "OperatorInfo": {"Title": operator},
         "AddressInfo": {
             "Title": name, "AddressLine1": "Teststr. 1", "Town": "Teststadt",
-            "Latitude": CAR_LAT + km_north / KM_PER_DEG_LAT, "Longitude": CAR_LON,
+            "Latitude": CAR_LAT + km_north / KM_PER_DEG_LAT,
+            "Longitude": CAR_LON + km_east / (KM_PER_DEG_LAT * 0.6428),  # cos(50°)
         },
     }
 
@@ -190,7 +196,7 @@ def ge_key(monkeypatch):
     monkeypatch.setenv("GOINGELECTRIC_API_KEY", "ge-test")
 
 
-def test_goingelectric_wird_genau_einmal_mit_maximalradius_gefragt(fake_get, ge_key):
+def test_beide_quellen_werden_genau_einmal_mit_maximalradius_gefragt(fake_get, ge_key):
     fake = fake_get(ge_payload={"chargelocations": [
         ge_location("hinten", -8), ge_location("voraus", 25),
     ]})
@@ -201,7 +207,9 @@ def test_goingelectric_wird_genau_einmal_mit_maximalradius_gefragt(fake_get, ge_
     ge_calls = fake.calls_to(charging_service.GE_API_URL)
     assert len(ge_calls) == 1
     assert ge_calls[0]["radius"] == 50
-    assert fake.calls_to(charging_service.OCM_API_URL) == []
+    ocm_calls = fake.calls_to(charging_service.OCM_API_URL)
+    assert len(ocm_calls) == 1
+    assert ocm_calls[0]["distance"] == 50
     assert result.station.name == "voraus"
     assert result.search_radius_km == 40
 
@@ -214,8 +222,8 @@ def test_goingelectric_radius_wird_aufgerundet(fake_get, ge_key):
     assert fake.calls_to(charging_service.GE_API_URL)[0]["radius"] == 38
 
 
-def test_leerer_ge_pool_faellt_auf_ocm_mit_maximalradius_zurueck(fake_get, ge_key):
-    fake = fake_get(ocm_payload=[
+def test_leerer_ge_pool_liefert_ocm_station_mit_lokalem_betreiberfilter(fake_get, ge_key):
+    fake_get(ocm_payload=[
         ocm_poi("fremd", 2, operator="EnBW"),
         ocm_poi("shell voraus", 18),
     ])
@@ -223,10 +231,6 @@ def test_leerer_ge_pool_faellt_auf_ocm_mit_maximalradius_zurueck(fake_get, ge_ke
     result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell",
                           radius_km=15, max_radius_km=50)
 
-    assert len(fake.calls_to(charging_service.GE_API_URL)) == 1
-    ocm_calls = fake.calls_to(charging_service.OCM_API_URL)
-    assert len(ocm_calls) == 1
-    assert ocm_calls[0]["distance"] == 50
     assert result.station.name == "shell voraus"
     assert result.search_radius_km == 30
 
@@ -245,3 +249,128 @@ def test_nichts_gefunden_ergibt_none(fake_get, ge_key):
     fake_get()
 
     assert find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=15) is None
+
+
+# --- Zusammenführung der Quellen ---------------------------------------------
+
+def test_naehere_ocm_station_schlaegt_ge_station(fake_get, ge_key):
+    fake_get(
+        ge_payload={"chargelocations": [ge_location("ge weit", 9)]},
+        ocm_payload=[ocm_poi("ocm nah", 3)],
+    )
+
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=10)
+
+    assert result.station.name == "ocm nah"
+
+
+def test_dublette_unter_150_m_erscheint_nur_einmal_und_ge_gewinnt(fake_get, ge_key):
+    # OCM-Eintrag liegt 100 m näher am Auto, ist aber dieselbe Station → GE-Eintrag bleibt.
+    fake_get(
+        ge_payload={"chargelocations": [ge_location("GE-Name", 5.0)]},
+        ocm_payload=[ocm_poi("OCM-Name", 4.9)],
+    )
+
+    pool = charging_service.merged_pool(
+        CAR_LAT, CAR_LON, 0, "shell", 50,
+        [charging_service.GoingElectricSource(), charging_service.OpenChargeMapSource()],
+    )
+
+    assert [s.name for s in pool] == ["GE-Name"]
+
+
+def test_stationen_ueber_150_m_auseinander_bleiben_beide_erhalten(fake_get, ge_key):
+    fake_get(
+        ge_payload={"chargelocations": [ge_location("GE-Name", 5.0)]},
+        ocm_payload=[ocm_poi("OCM-Name", 5.0, km_east=0.2)],
+    )
+
+    pool = charging_service.merged_pool(
+        CAR_LAT, CAR_LON, 0, "shell", 50,
+        [charging_service.GoingElectricSource(), charging_service.OpenChargeMapSource()],
+    )
+
+    assert sorted(s.name for s in pool) == ["GE-Name", "OCM-Name"]
+
+
+def test_ocm_wird_ohne_laenderfilter_gefragt(fake_get, ge_key):
+    fake = fake_get()
+
+    find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=15)
+
+    assert "countrycode" not in fake.calls_to(charging_service.OCM_API_URL)[0]
+
+
+def test_ocm_ohne_bekannte_betreiber_id_fragt_ohne_operatorid(fake_get, ge_key):
+    fake = fake_get()
+
+    find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=15)
+
+    assert "operatorid" not in fake.calls_to(charging_service.OCM_API_URL)[0]
+
+
+def test_electra_fragt_ocm_per_betreiber_id_und_filtert_nicht_per_teilstring(fake_get, ge_key):
+    # Mit operatorid filtert die API serverseitig — der Titel zählt lokal nicht mehr.
+    fake = fake_get(ocm_payload=[ocm_poi("Electra Paris", 4, operator="Unbekannter Titel")])
+
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="electra", radius_km=15)
+
+    assert fake.calls_to(charging_service.OCM_API_URL)[0]["operatorid"] == 3489
+    assert result.station.name == "Electra Paris"
+
+
+def test_electra_hat_genau_die_ocm_betreiber_id_3489():
+    # Nicht „Electra (EG)“ 3883 oder „L'electra (ES)“ 3770 — die würden per Teilstring matchen.
+    assert charging_service.OCM_OPERATOR_IDS == {"electra": 3489}
+
+
+def test_electra_wird_auf_goingelectric_namen_gemappt(fake_get, ge_key):
+    fake = fake_get()
+
+    find_nearest(CAR_LAT, CAR_LON, heading=0, network="electra", radius_km=15)
+
+    assert fake.calls_to(charging_service.GE_API_URL)[0]["networks"] == "Electra"
+
+
+def test_kaputte_ge_quelle_blockiert_ocm_nicht(fake_get, ge_key):
+    fake_get(ocm_payload=[ocm_poi("shell ocm", 5)],
+             failing_urls=[charging_service.GE_API_URL])
+
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=15)
+
+    assert result.station.name == "shell ocm"
+
+
+def test_kaputte_ocm_quelle_blockiert_ge_nicht(fake_get, ge_key):
+    fake_get(ge_payload={"chargelocations": [ge_location("shell ge", 5)]},
+             failing_urls=[charging_service.OCM_API_URL])
+
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=15)
+
+    assert result.station.name == "shell ge"
+
+
+class ExplodingSource:
+    def fetch(self, lat, lon, heading, network, radius_km):
+        raise RuntimeError("Quelle kaputt")
+
+
+class FixedSource:
+    def __init__(self, stations):
+        self.stations = stations
+        self.calls = []
+
+    def fetch(self, lat, lon, heading, network, radius_km):
+        self.calls.append(radius_km)
+        return self.stations
+
+
+def test_quellen_sind_injizierbar_und_werfende_quelle_wird_ignoriert():
+    fixed = FixedSource([station("injiziert", 5, 0)])
+
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell",
+                          radius_km=10, max_radius_km=50,
+                          sources=[ExplodingSource(), fixed])
+
+    assert fixed.calls == [50]
+    assert result.station.name == "injiziert"
