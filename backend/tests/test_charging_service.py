@@ -1,3 +1,7 @@
+import threading
+import time
+from dataclasses import replace
+
 import pytest
 
 from services import charging_service
@@ -415,3 +419,71 @@ def test_quellen_sind_injizierbar_und_werfende_quelle_wird_ignoriert():
 
     assert fixed.calls == [50]
     assert result.station.name == "injiziert"
+
+
+# --- Zeitlimit für Quellen ---------------------------------------------------
+
+class BlockingSource:
+    """Hängt, bis der Test sie freigibt — simuliert z. B. einen DNS-Hänger."""
+
+    def __init__(self, stations):
+        self.stations = stations
+        self.release = threading.Event()
+
+    def fetch(self, lat, lon, heading, network, radius_km):
+        self.release.wait(timeout=5)
+        return self.stations
+
+
+@pytest.fixture
+def blocking_source():
+    source = BlockingSource([station("zu spät", 1, 0)])
+    yield source
+    source.release.set()  # hängenden Thread nach dem Test freigeben
+
+
+def test_haengende_quelle_bremst_die_suche_nicht_ueber_das_zeitlimit(blocking_source):
+    fast = FixedSource([station("schnell", 5, 0)])
+
+    start = time.perf_counter()
+    pool = charging_service.merged_pool(
+        CAR_LAT, CAR_LON, 0, "shell", 50, [blocking_source, fast], deadline_s=0.2,
+    )
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 1.0
+    assert [s.name for s in pool] == ["schnell"]
+
+
+def test_alle_quellen_zu_langsam_ergibt_leeren_pool(blocking_source):
+    pool = charging_service.merged_pool(
+        CAR_LAT, CAR_LON, 0, "shell", 50, [blocking_source], deadline_s=0.1,
+    )
+
+    assert pool == []
+
+
+def test_rechtzeitige_quellen_werden_alle_genutzt():
+    a = FixedSource([station("a", 5, 0)])
+    # station() setzt lat/lon auf 0,0 — ohne eigene Koordinaten wäre „b“ eine Dublette von „a“.
+    b = FixedSource([replace(station("b", 7, 0), lat=1.0)])
+
+    pool = charging_service.merged_pool(CAR_LAT, CAR_LON, 0, "shell", 50, [a, b], deadline_s=1.0)
+
+    assert {s.name for s in pool} == {"a", "b"}
+
+
+def test_standard_zeitlimit_ist_zwei_sekunden():
+    assert charging_service.SOURCE_DEADLINE_S == 2.0
+
+
+def test_find_nearest_nutzt_das_zeitlimit(blocking_source, monkeypatch):
+    monkeypatch.setattr(charging_service, "SOURCE_DEADLINE_S", 0.2)
+    fast = FixedSource([station("schnell", 5, 0)])
+
+    start = time.perf_counter()
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell",
+                          radius_km=10, max_radius_km=50, sources=[blocking_source, fast])
+
+    assert time.perf_counter() - start < 1.0
+    assert result.station.name == "schnell"

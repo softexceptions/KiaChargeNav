@@ -28,7 +28,7 @@ Heading-Logik (je Stufe):
 
 import math
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
@@ -40,6 +40,9 @@ OCM_API_URL = "https://api.openchargemap.io/v3/poi/"
 HEADING_CORRIDOR_DEG = 60
 DEFAULT_MAX_RADIUS_KM = 50.0
 DUPLICATE_DISTANCE_M = 150
+# Gesamtzeit, die find_nearest auf die Quellen wartet. Was danach noch fehlt,
+# zählt nicht — eine hängende Quelle (DNS, Server) bremst die Suche im Auto nicht aus.
+SOURCE_DEADLINE_S = 2.0
 
 # Keyword → exakter GoingElectric-Netzwerkname
 GE_NETWORK_MAP: dict[str, str] = {
@@ -302,16 +305,24 @@ def _safe_fetch(
 def merged_pool(
     lat: float, lon: float, heading: float, network: str, radius_km: float,
     sources: Sequence[StationSource],
+    deadline_s: float = SOURCE_DEADLINE_S,
 ) -> list[ChargingStation]:
-    """Fragt alle Quellen parallel (je genau einmal) und liefert den deduplizierten Pool."""
+    """
+    Fragt alle Quellen parallel (je genau einmal) und liefert den deduplizierten Pool.
+    Quellen, die nach deadline_s noch nicht fertig sind, tragen nichts bei.
+    """
     if not sources:
         return []
-    with ThreadPoolExecutor(max_workers=len(sources)) as executor:
-        futures = [
-            executor.submit(_safe_fetch, source, lat, lon, heading, network, radius_km)
-            for source in sources
-        ]
-        pools = [future.result() for future in futures]  # Reihenfolge der Quellen bleibt erhalten
+    executor = ThreadPoolExecutor(max_workers=len(sources))
+    futures = [
+        executor.submit(_safe_fetch, source, lat, lon, heading, network, radius_km)
+        for source in sources
+    ]
+    done, _ = wait(futures, timeout=deadline_s)
+    # Nicht auf hängende Threads warten (kein with-Block!): Sie laufen im
+    # Hintergrund bis zu ihrem eigenen Request-Timeout aus, ihr Ergebnis wird verworfen.
+    executor.shutdown(wait=False, cancel_futures=True)
+    pools = [f.result() if f in done else [] for f in futures]  # Reihenfolge bleibt erhalten
     return _deduplicate(pools)
 
 
@@ -332,5 +343,6 @@ def find_nearest(
     """
     if sources is None:
         sources = _default_sources()
-    pool = merged_pool(lat, lon, heading, network, max_radius_km, sources)
+    pool = merged_pool(lat, lon, heading, network, max_radius_km, sources,
+                       deadline_s=SOURCE_DEADLINE_S)
     return select_in_steps(pool, radius_steps(radius_km, max_radius_km))
