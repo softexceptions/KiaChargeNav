@@ -16,7 +16,7 @@ import '../widgets/station_card.dart';
 enum _State { idle, listening, processing, confirming, sendError }
 
 // Netzwerke die als Quick-Chips angezeigt werden — häufigste DE-Autobahn-Netze
-const _quickNetworks = ['shell', 'ionity', 'enbw', 'aral', 'ewe', 'fastned', 'tesla'];
+const _quickNetworks = ['shell', 'ionity', 'enbw', 'aral', 'ewe', 'fastned', 'tesla', 'electra'];
 
 class HomeScreen extends StatefulWidget {
   final BackendService backendService;
