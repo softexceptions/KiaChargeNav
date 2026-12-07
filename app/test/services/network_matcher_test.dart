@@ -46,9 +46,14 @@ void main() {
       expect(NetworkMatcher.match('ewe go'), 'ewe');
     });
 
+    test('REWE wird nicht mehr erkannt (keine Ladestationen in den Datenquellen)', () {
+      expect(NetworkMatcher.match('rewe'), isNull);
+      expect(NetworkMatcher.match('zur REWE-Ladesäule'), isNull);
+    });
+
     test('Stichwort zählt nur am Wortanfang', () {
       // „rewe“ enthält „ewe“ — darf aber nicht als EWE erkannt werden.
-      expect(NetworkMatcher.match('rewe'), 'rewe');
+      expect(NetworkMatcher.match('rewe'), isNull);
       expect(NetworkMatcher.match('zur EWE-Ladesäule'), 'ewe');
       expect(NetworkMatcher.match('ladesäule von ionity'), 'ionity');
     });

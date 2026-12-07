@@ -17,6 +17,11 @@ void main() {
       expect(electra, isNot(AppTheme.accent));
     });
 
+    test('REWE ist entfernt', () {
+      expect(AppTheme.networkLabels.containsKey('rewe'), isFalse);
+      expect(AppTheme.networkColors.containsKey('rewe'), isFalse);
+    });
+
     test('jedes Netzwerk mit Farbe hat auch einen Anzeigenamen', () {
       expect(AppTheme.networkLabels.keys.toSet(),
           AppTheme.networkColors.keys.toSet());

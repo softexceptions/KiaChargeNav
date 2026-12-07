@@ -19,7 +19,6 @@ class NetworkMatcher {
     ('aldi', 'aldi'),
     ('lidl', 'lidl'),
     ('maingau', 'maingau'),
-    ('rewe', 'rewe'),
     // Deutsche Spracherkennung schreibt den Namen vermutlich „Elektra“.
     ('electra', 'electra'),
     ('elektra', 'electra'),

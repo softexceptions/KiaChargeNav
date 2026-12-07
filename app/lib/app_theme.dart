@@ -24,7 +24,6 @@ class AppTheme {
     'allego': Color(0xFF0EA5E9),
     'aldi': Color(0xFF1D4ED8),
     'lidl': Color(0xFFFFCC00),
-    'rewe': Color(0xFFDC2626),
     'maingau': Color(0xFF059669),
     'mer': Color(0xFF6366F1),
     // Kein Logo-Farbton, sondern bewusst Lime: hebt sich von allen anderen
@@ -43,7 +42,6 @@ class AppTheme {
     'allego': 'Allego',
     'aldi': 'ALDI',
     'lidl': 'Lidl',
-    'rewe': 'REWE',
     'maingau': 'Maingau',
     'mer': 'Mer',
     'electra': 'Electra',

@@ -225,14 +225,14 @@ def test_goingelectric_radius_wird_aufgerundet(fake_get, ge_key):
 def test_leerer_ge_pool_liefert_ocm_station_mit_lokalem_betreiberfilter(fake_get, ge_key):
     fake_get(ocm_payload=[
         ocm_poi("fremd", 2, operator="EnBW"),
-        ocm_poi("rewe voraus", 18, operator="REWE"),
+        ocm_poi("maingau voraus", 18, operator="Maingau Energie"),
     ])
 
-    # REWE hat keine OCM-Betreiber-ID → lokaler Teilstring-Filter
-    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="rewe",
+    # Maingau hat keine OCM-Betreiber-ID → lokaler Teilstring-Filter
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="maingau",
                           radius_km=15, max_radius_km=50)
 
-    assert result.station.name == "rewe voraus"
+    assert result.station.name == "maingau voraus"
     assert result.search_radius_km == 30
 
 
@@ -305,7 +305,7 @@ def test_ocm_wird_ohne_laenderfilter_gefragt(fake_get, ge_key):
 def test_ocm_ohne_bekannte_betreiber_id_fragt_ohne_operatorid(fake_get, ge_key):
     fake = fake_get()
 
-    find_nearest(CAR_LAT, CAR_LON, heading=0, network="rewe", radius_km=15)
+    find_nearest(CAR_LAT, CAR_LON, heading=0, network="maingau", radius_km=15)
 
     assert "operatorid" not in fake.calls_to(charging_service.OCM_API_URL)[0]
 
@@ -347,9 +347,14 @@ def test_tesla_only_supercharger_sind_ausgeschlossen():
     assert 23 not in charging_service.OCM_OPERATOR_IDS["tesla"]
 
 
-@pytest.mark.parametrize("network", ["rewe", "maingau"])
-def test_netzwerke_ohne_ocm_id_fehlen_bewusst(network):
-    assert network not in charging_service.OCM_OPERATOR_IDS
+def test_maingau_hat_bewusst_keine_ocm_id():
+    assert "maingau" not in charging_service.OCM_OPERATOR_IDS
+
+
+def test_rewe_ist_entfernt():
+    # Am 2026-12-07 geprüft: weder GoingElectric noch OCM liefern REWE-Stationen.
+    assert "rewe" not in charging_service.GE_NETWORK_MAP
+    assert "rewe" not in charging_service.OCM_OPERATOR_IDS
 
 
 def test_mehrere_betreiber_ids_werden_komma_getrennt_gesendet(fake_get, ge_key):

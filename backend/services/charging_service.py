@@ -53,7 +53,6 @@ GE_NETWORK_MAP: dict[str, str] = {
     "tesla":    "Tesla Supercharger",
     "aldi":     "ALDI Süd",
     "lidl":     "Lidl",
-    "rewe":     "REWE",
     "maingau":  "Maingau Energie",
     "mer":      "Mer",
     "electra":  "Electra",
@@ -61,7 +60,7 @@ GE_NETWORK_MAP: dict[str, str] = {
 
 # Keyword → OCM-Betreiber-IDs. Mit IDs filtert OCM serverseitig (und maxresults gilt
 # nur für diese Betreiber); ohne Eintrag wird lokal per Teilstring auf den Titel
-# gefiltert (REWE, Maingau: in OCM nicht als Betreiber geführt).
+# gefiltert (Maingau: in OCM nicht als Betreiber geführt).
 # IDs am 2026-12-07 per /v3/referencedata geprüft und live gegengetestet.
 OCM_OPERATOR_IDS: dict[str, tuple[int, ...]] = {
     "electra": (3489,),        # go-electra.com — NICHT „Electra (EG)“ 3883 / „L'electra (ES)“ 3770
