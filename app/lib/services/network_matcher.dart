@@ -20,6 +20,9 @@ class NetworkMatcher {
     ('lidl', 'lidl'),
     ('rewe', 'rewe'),
     ('maingau', 'maingau'),
+    // Deutsche Spracherkennung schreibt den Namen vermutlich „Elektra“.
+    ('electra', 'electra'),
+    ('elektra', 'electra'),
     ('mer', 'mer'),
   ];
 

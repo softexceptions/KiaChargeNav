@@ -27,6 +27,9 @@ class AppTheme {
     'rewe': Color(0xFFDC2626),
     'maingau': Color(0xFF059669),
     'mer': Color(0xFF6366F1),
+    // Kein Logo-Farbton, sondern bewusst Lime: hebt sich von allen anderen
+    // Netzwerkfarben ab und ist auf dunklem Hintergrund gut lesbar.
+    'electra': Color(0xFFA3E635),
   };
 
   static const Map<String, String> networkLabels = {
@@ -43,6 +46,7 @@ class AppTheme {
     'rewe': 'REWE',
     'maingau': 'Maingau',
     'mer': 'Mer',
+    'electra': 'Electra',
   };
 
   static ThemeData get dark => ThemeData(

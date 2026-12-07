@@ -32,6 +32,20 @@ void main() {
       expect(NetworkMatcher.match('tesla supercharger'), 'tesla');
     });
 
+    test('erkennt Electra in beiden Schreibweisen der Spracherkennung', () {
+      expect(NetworkMatcher.match('electra'), 'electra');
+      expect(NetworkMatcher.match('Elektra'), 'electra');
+      expect(NetworkMatcher.match('nächste Elektra Ladestation'), 'electra');
+    });
+
+    test('Electra kollidiert nicht mit anderen Netzwerken', () {
+      // Keine vorhandene Regel ist Teilstring von „electra“/„elektra“ und umgekehrt.
+      expect(NetworkMatcher.match('elektra'), isNot('mer'));
+      expect(NetworkMatcher.match('elektrische ladesäule'), isNull);
+      expect(NetworkMatcher.match('shell'), 'shell');
+      expect(NetworkMatcher.match('ewe go'), 'ewe');
+    });
+
     test('gibt null zurück wenn kein Netzwerk erkannt', () {
       expect(NetworkMatcher.match('guten morgen'), isNull);
       expect(NetworkMatcher.match(''), isNull);
