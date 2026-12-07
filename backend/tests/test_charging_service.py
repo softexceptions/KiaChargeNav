@@ -225,13 +225,14 @@ def test_goingelectric_radius_wird_aufgerundet(fake_get, ge_key):
 def test_leerer_ge_pool_liefert_ocm_station_mit_lokalem_betreiberfilter(fake_get, ge_key):
     fake_get(ocm_payload=[
         ocm_poi("fremd", 2, operator="EnBW"),
-        ocm_poi("shell voraus", 18),
+        ocm_poi("rewe voraus", 18, operator="REWE"),
     ])
 
-    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell",
+    # REWE hat keine OCM-Betreiber-ID → lokaler Teilstring-Filter
+    result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="rewe",
                           radius_km=15, max_radius_km=50)
 
-    assert result.station.name == "shell voraus"
+    assert result.station.name == "rewe voraus"
     assert result.search_radius_km == 30
 
 
@@ -304,7 +305,7 @@ def test_ocm_wird_ohne_laenderfilter_gefragt(fake_get, ge_key):
 def test_ocm_ohne_bekannte_betreiber_id_fragt_ohne_operatorid(fake_get, ge_key):
     fake = fake_get()
 
-    find_nearest(CAR_LAT, CAR_LON, heading=0, network="shell", radius_km=15)
+    find_nearest(CAR_LAT, CAR_LON, heading=0, network="rewe", radius_km=15)
 
     assert "operatorid" not in fake.calls_to(charging_service.OCM_API_URL)[0]
 
@@ -315,13 +316,48 @@ def test_electra_fragt_ocm_per_betreiber_id_und_filtert_nicht_per_teilstring(fak
 
     result = find_nearest(CAR_LAT, CAR_LON, heading=0, network="electra", radius_km=15)
 
-    assert fake.calls_to(charging_service.OCM_API_URL)[0]["operatorid"] == 3489
+    assert fake.calls_to(charging_service.OCM_API_URL)[0]["operatorid"] == "3489"
     assert result.station.name == "Electra Paris"
 
 
 def test_electra_hat_genau_die_ocm_betreiber_id_3489():
     # Nicht „Electra (EG)“ 3883 oder „L'electra (ES)“ 3770 — die würden per Teilstring matchen.
-    assert charging_service.OCM_OPERATOR_IDS == {"electra": 3489}
+    assert charging_service.OCM_OPERATOR_IDS["electra"] == (3489,)
+
+
+@pytest.mark.parametrize("network, expected", [
+    ("ionity",  (3299,)),
+    ("enbw",    (86,)),
+    ("aral",    (3455,)),
+    ("fastned", (74,)),
+    ("allego",  (103,)),
+    ("lidl",    (38,)),
+    ("mer",     (3492,)),
+    ("aldi",    (3464,)),
+    ("ewe",     (127, 125)),                         # „EWE“ und „SWB / EWE“
+    ("tesla",   (3534,)),                            # nur für alle Autos offene Supercharger
+    ("shell",   (156, 47, 157, 3709, 3392, 3508)),   # DE, NL, BE, FR, UK, ES
+])
+def test_ocm_betreiber_ids_der_netzwerke(network, expected):
+    assert charging_service.OCM_OPERATOR_IDS[network] == expected
+
+
+def test_tesla_only_supercharger_sind_ausgeschlossen():
+    # OCM 23 = „Tesla (Tesla-only charging)“ — dort kann ein Kia nicht laden.
+    assert 23 not in charging_service.OCM_OPERATOR_IDS["tesla"]
+
+
+@pytest.mark.parametrize("network", ["rewe", "maingau"])
+def test_netzwerke_ohne_ocm_id_fehlen_bewusst(network):
+    assert network not in charging_service.OCM_OPERATOR_IDS
+
+
+def test_mehrere_betreiber_ids_werden_komma_getrennt_gesendet(fake_get, ge_key):
+    fake = fake_get()
+
+    find_nearest(CAR_LAT, CAR_LON, heading=0, network="ewe", radius_km=15)
+
+    assert fake.calls_to(charging_service.OCM_API_URL)[0]["operatorid"] == "127,125"
 
 
 def test_electra_wird_auf_goingelectric_namen_gemappt(fake_get, ge_key):

@@ -59,11 +59,23 @@ GE_NETWORK_MAP: dict[str, str] = {
     "electra":  "Electra",
 }
 
-# Keyword → OCM-Betreiber-ID. Mit ID filtert OCM serverseitig (und maxresults gilt
-# nur für diesen Betreiber); ohne ID wird lokal per Teilstring auf den Titel gefiltert.
-# Electra = 3489 (go-electra.com) — NICHT „Electra (EG)“ 3883 / „L'electra (ES)“ 3770.
-OCM_OPERATOR_IDS: dict[str, int] = {
-    "electra": 3489,
+# Keyword → OCM-Betreiber-IDs. Mit IDs filtert OCM serverseitig (und maxresults gilt
+# nur für diese Betreiber); ohne Eintrag wird lokal per Teilstring auf den Titel
+# gefiltert (REWE, Maingau: in OCM nicht als Betreiber geführt).
+# IDs am 2026-12-07 per /v3/referencedata geprüft und live gegengetestet.
+OCM_OPERATOR_IDS: dict[str, tuple[int, ...]] = {
+    "electra": (3489,),        # go-electra.com — NICHT „Electra (EG)“ 3883 / „L'electra (ES)“ 3770
+    "ionity":  (3299,),
+    "enbw":    (86,),          # „EnBW (D)“
+    "aral":    (3455,),        # „Aral pulse“
+    "fastned": (74,),
+    "allego":  (103,),         # „Allego BV“
+    "lidl":    (38,),
+    "mer":     (3492,),
+    "aldi":    (3464,),        # „ALDI SÜD (DE)“
+    "ewe":     (127, 125),     # „EWE“, „SWB / EWE“ — NICHT „Elsewedy Plug (EG)“ 3802
+    "tesla":   (3534,),        # „Tesla (including non-tesla)“ — NICHT 23 „Tesla-only“, dort lädt kein Kia
+    "shell":   (156, 47, 157, 3709, 3392, 3508),  # Shell Recharge DE, NL, BE, FR, UK, ES
 }
 
 
@@ -220,7 +232,7 @@ class OpenChargeMapSource:
     def fetch(
         self, lat: float, lon: float, heading: float, network: str, radius_km: float
     ) -> list[ChargingStation]:
-        operator_id = OCM_OPERATOR_IDS.get(network.lower())
+        operator_ids = OCM_OPERATOR_IDS.get(network.lower())
         params: dict[str, object] = {
             "output": "json",
             "latitude": lat, "longitude": lon,
@@ -229,8 +241,8 @@ class OpenChargeMapSource:
             "compact": "false",
             "verbose": "false",
         }
-        if operator_id is not None:
-            params["operatorid"] = operator_id
+        if operator_ids:
+            params["operatorid"] = ",".join(str(i) for i in operator_ids)
         ocm_key = os.environ.get("OPENCHARGEMAP_API_KEY", "")
         if ocm_key:
             params["key"] = ocm_key
@@ -244,7 +256,7 @@ class OpenChargeMapSource:
         pool: list[ChargingStation] = []
         for poi in resp.json():
             operator_title = (poi.get("OperatorInfo") or {}).get("Title", "")
-            if operator_id is None and network.lower() not in operator_title.lower():
+            if not operator_ids and network.lower() not in operator_title.lower():
                 continue
             addr = poi.get("AddressInfo", {})
             slat, slon = addr.get("Latitude"), addr.get("Longitude")
